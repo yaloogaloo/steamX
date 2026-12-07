@@ -9,6 +9,7 @@ a = Analysis(
     datas=[
         (str(engine / "LICENSE.txt"), "vendor/ludusavi"),
         (str(root / "docs" / "third-party"), "licenses"),
+        (str(root / "build" / "drive-licenses"), "licenses/drive"),
     ],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtPdf", "PySide6.QtQuick", "PySide6.QtQml"],
 )

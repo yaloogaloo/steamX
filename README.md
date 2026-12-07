@@ -1,6 +1,6 @@
 # steamX
 
-steamX 是 Windows x64 本地桌面工具，用于保管、部署和恢复 ZIP 资源包，并按目录备份游戏存档。当前版本为 v0.6.1。
+steamX 是 Windows x64 桌面工具，用于保管、部署和恢复 ZIP 资源包，并按目录备份游戏存档。v0.7.0 增加 Google Drive 云端保管。
 
 [下载 Windows x64 发布包](https://github.com/yaloogaloo/steamX/releases/latest) · [查看全部发布](https://github.com/yaloogaloo/steamX/releases)
 
@@ -13,6 +13,7 @@ steamX 是 Windows x64 本地桌面工具，用于保管、部署和恢复 ZIP �
 - **核心组件**。独立保存、部署和移除用户提供的核心包。运行中的 Steam 要求退出时，应用会先提示确认。
 - **存档管理**。使用 Ludusavi 发现本机存档。可靠发现的目录自动纳入备份，每个目录一份 ZIP，同次操作共用一个批次。单目录失败时保留已成功的卷。
 - **本地配置**。备份路径和数据目录可配置。资源网站收藏和外观偏好保存在本机。
+- **云端备份**。已保管的原始资源 ZIP、已核验的存档 ZIP 和可选快照可上传 Google Drive。自动上传由用户启用。
 
 ## Windows 使用
 
@@ -20,12 +21,15 @@ steamX 是 Windows x64 本地桌面工具，用于保管、部署和恢复 ZIP �
 2. 在「设置」选择 Lua、Manifest、核心组件目录，按需指定独立的存档备份目录。入库资源包时可暂不设置部署目录。
 3. 导入 ZIP 后，从「游戏库」选择部署来源，再安装所需分组。部署会覆盖合法目标内的同名普通文件。
 4. 游戏操作菜单中的「存档管理」可以备份、查看历史及恢复。恢复多卷会先检查所有目标。已有存档时整次停止。单卷可明确指定其他恢复目录。
+5. 在「设置 → 云端备份」导入 Google OAuth 桌面客户端 JSON，点击连接并在默认浏览器完成授权。「立即备份」补传启用的类别，「浏览云端资产」可选择下载。更换设备后须重新授权同一应用及 Google 账号。
 
 ## 数据存储和安全
 
 默认数据保存在 `%LOCALAPPDATA%\ResourceManager`，包括 `manager.sqlite3`、原始 ZIP、解包缓存、封面和存档规则。存档 ZIP 保存在设置选定的备份目录。切换数据目录可通过应用内迁移完成，旧库保留用于校验及回退。
 
 备份只读取源文件。每份 ZIP 记录原目录、相对路径及 SHA-256。恢复使用无覆盖写入和事务回滚。Steam 账号仅作为目录提示。规则和恢复边界见 [存档系统合同](SAVE_SYSTEM_CONTRACT.md)。
+
+Google Drive 申请文件级 `drive.file` 权限。凭证和续传 URL 经 Windows DPAPI 加密。数据库快照可上传和另存，实际存档仍通过本地存档管理恢复。详见 [云端备份合同](CLOUD_BACKUP_CONTRACT.md)。
 
 ## 从源码运行
 

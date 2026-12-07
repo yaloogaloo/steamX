@@ -675,6 +675,53 @@ class SaveStore:
             raise ManagerError("找不到该历史备份记录。")
         return row
 
+    def import_history(self, game_id, archive, bundle, digest, size):
+        _, appid = self.game(game_id)
+        if appid != bundle["appid"]:
+            raise ManagerError("下载的备份不属于此游戏。")
+        key = bundle["id"]
+        previous = self.db.execute("SELECT * FROM save_backup WHERE id=?", (key,)).fetchone()
+        if previous:
+            if (previous["digest"], previous["size"], previous["appid"]) != (digest, size, appid):
+                raise ManagerError("历史备份 ID 已用于另一份文件。")
+            if self.available(previous):
+                if previous["game_id"] is None:
+                    with self.db:
+                        self.db.execute("UPDATE save_backup SET game_id=? WHERE id=?", (game_id, key))
+                return
+        base = self.root()
+        relative = f"{appid or 'local-' + game_id}/drive-{key}-{digest[:12]}.zip"
+        output = target_path(str(base), relative)
+        if raw_stat(output) is not None:
+            raise ManagerError("本地备份目录已存在同名文件，请另存下载文件。")
+        created = bundle.get("created") or datetime.now(timezone.utc).isoformat()
+        if not isinstance(created, str) or len(created) > 64:
+            raise ManagerError("备份时间字段无效。")
+        item = {"root": str(base), "relative": relative, "digest": digest, "size": size}
+        with self.transactions.operation():
+            owner = self.transactions.publish_new(item, archive)
+            if not file_matches(output, digest, size, owner):
+                raise ManagerError("下载备份发布后完整性核验失败。")
+            with self.db:
+                if previous:
+                    self.db.execute("UPDATE save_backup SET game_id=?,path=?,mtime=? WHERE id=?",
+                                    (game_id, str(output), output.stat().st_mtime_ns, key))
+                else:
+                    self.db.execute("INSERT INTO save_backup VALUES (?,?,?,?,?,?,?,?,?)", (
+                        key, game_id, appid, str(output), created, size, digest, len(bundle["files"]),
+                        output.stat().st_mtime_ns,
+                    ))
+                if bundle["format"] == 2:
+                    batch = bundle["batch"]
+                    self.db.execute("INSERT OR IGNORE INTO save_batch VALUES (?,?,?,?,?,?)",
+                                    (batch, game_id, appid, created, "imported", "[]"))
+                    existing = self.db.execute("SELECT appid FROM save_batch WHERE id=?", (batch,)).fetchone()
+                    if existing[0] != appid:
+                        raise ManagerError("下载的备份批次属于其他游戏。")
+                    self.db.execute("INSERT OR REPLACE INTO save_batch_volume VALUES (?,?,?)",
+                                    (key, batch, bundle["roots"][0]["origin"]))
+                self.transactions.mark_committed()
+
     @staticmethod
     def _check_archive(row):
         path = Path(row["path"])

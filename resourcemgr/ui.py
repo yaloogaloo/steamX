@@ -38,7 +38,7 @@ from .theme import apply_theme, icon, token
 from .website_page import WebsiteChange, WebsitePage
 
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 BUSINESS_PAGES = (("游戏库", "library"), ("核心组件管理", "core"), ("资源网站", "globe"))
 PAGES = tuple(name for name, _ in BUSINESS_PAGES) + ("设置",)
 WEBSITE_PAGE = PAGES.index("资源网站")
@@ -166,6 +166,8 @@ class MainWindow(QMainWindow):
                          if catalog is not False else None)
         save_options = {"resolver": save_resolver} if save_resolver is not None else {}
         self.save_ui = SaveUi(self, startup_config, location_source, manifest=save_manifest, **save_options)
+        from .cloud_dialogs import CloudUi
+        self.cloud_ui = CloudUi(self)
         self.history_pending = False
         self.steam_refreshes = set()
         self.core_closing = False
@@ -408,6 +410,7 @@ class MainWindow(QMainWindow):
         appearance_layout.addLayout(row)
         layout.addWidget(appearance)
         self.save_ui.settings(layout)
+        self.cloud_ui.settings(layout)
         layout.addStretch(1)
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -706,6 +709,8 @@ class MainWindow(QMainWindow):
                 self.set_theme(snapshot["theme"])
             else:
                 self.render(snapshot, reload_settings or first, change)
+            if first:
+                self.cloud_ui.start()
         problems = []
         if error:
             self.page_messages[page] = "操作出现错误" if status else "监控检查失败，可手动刷新"
@@ -1276,6 +1281,10 @@ class MainWindow(QMainWindow):
         archive = label(entry["archive_status"])
         archive.setToolTip(self.archive_description(entry))
         form.addRow("原始 ZIP", archive)
+        cloud = QPushButton(self.cloud_ui.asset_status("resource", entry["id"]))
+        cloud.clicked.connect(lambda: self.cloud_ui.asset_menu(dialog, "resource", entry["id"]).exec(
+            cloud.mapToGlobal(cloud.rect().bottomLeft())))
+        form.addRow("Google Drive", cloud)
         health = label("正在核验收藏文件…")
         health.setWordWrap(True)
         form.addRow("收藏完整性", health)
@@ -1450,6 +1459,7 @@ class MainWindow(QMainWindow):
         if self.metadata:
             self.metadata.close()
         self.save_ui.network.close()
+        self.cloud_ui.close()
         self.audit.stop()
         self.debounce.stop()
         self.poll.stop()
@@ -1476,7 +1486,13 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, help="Use an isolated local data directory.")
     parser.add_argument("--verify-save-backup", type=int, nargs="+", help=SUPPRESS)
     parser.add_argument("--verify-save-restore-fixture", action="store_true", help=SUPPRESS)
+    parser.add_argument("--verify-drive-fixture", action="store_true", help=SUPPRESS)
     args = parser.parse_args()
+    if args.verify_drive_fixture:
+        if args.data_dir is None or args.verify_save_restore_fixture or args.verify_save_backup:
+            parser.error("--verify-drive-fixture requires a dedicated --data-dir")
+        from .cloud_acceptance import verify_drive_fixture
+        sys.exit(verify_drive_fixture(args.data_dir))
     if args.verify_save_restore_fixture:
         if args.data_dir is None or args.verify_save_backup:
             parser.error("--verify-save-restore-fixture requires a dedicated --data-dir")

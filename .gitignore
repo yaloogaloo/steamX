@@ -40,9 +40,16 @@ backups/
 cache/
 .auth/
 .aws/
+client_secret*.json
+credentials.json
+token.json
+*.dpapi
+cloud-private/
+cloud-snapshots/
 
 # Local stage evidence
 STAGE*_REPORT.md
+!/STAGE010_REPORT.md
 /docs/STEAM_NETWORK_DOWNLOAD_RCA.md
 /docs/STEAMX_DEVELOPMENT_REPORT.md
 /SAVE_*_REPORT.md

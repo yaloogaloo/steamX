@@ -209,6 +209,8 @@ class SaveDialog(AppDialog):
         layout.addLayout(paths_toolbar)
         self.history = self.grid(("备份 ZIP", "批次", "原目录", "时间", "大小", "文件数", "状态"))
         self.history.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self.history_cloud_menu)
         layout.addWidget(caption("历史备份", "sectionTitle"))
         layout.addWidget(caption("恢复前退出游戏，并留意 Steam Cloud 同步冲突。", "muted"))
         layout.addWidget(self.history, 1)
@@ -284,8 +286,18 @@ class SaveDialog(AppDialog):
                                           ("可用 · 批次部分成功" if record["batch_status"] in {"partial", "interrupted"}
                                            else "已核验") if record["available"] else "缺失或已变更")
                                          for record in self.history_rows])
+                for index, record in enumerate(self.history_rows):
+                    state_item = self.history.item(index, 6)
+                    cloud_state = self.controller.window.cloud_ui.asset_status("save", record["id"])
+                    state_item.setToolTip(f"{state_item.text()}\nGoogle Drive · {cloud_state}（右键操作）")
 
         self.controller.submit("正在读取存档信息…", fetch, complete)
+
+    def history_cloud_menu(self, position):
+        index = self.history.indexAt(position).row()
+        if 0 <= index < len(self.history_rows):
+            menu = self.controller.window.cloud_ui.asset_menu(self, "save", self.history_rows[index]["id"])
+            menu.exec(self.history.viewport().mapToGlobal(position))
 
     def diagnosis_details(self):
         show_details(self, "存档识别详情", self.note.text(), self.diagnosis.splitlines())
@@ -748,7 +760,7 @@ class SaveUi(QObject):
 
     def migrate(self):
         window = self.window
-        if not window.ready or self.relocating or self.batch_active or self.network.pending \
+        if not window.ready or self.relocating or self.batch_active or self.network.pending or window.cloud_ui.future \
                 or window.metadata and window.metadata.pending or window.actions or window.current and window.current[0]:
             window.show_problems(["请等待后台任务完成后再迁移数据目录。"])
             return
