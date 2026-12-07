@@ -1,17 +1,20 @@
 import hashlib
 import json
 import os
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler
 from zipfile import ZipFile
 
-from resourcemgr.cloud_auth import AUTH, TOKEN, CloudError, CredentialVault, authorize, read_client
+from resourcemgr.cloud_acceptance import verify
+from resourcemgr.cloud_auth import AUTH, TOKEN, CloudCancelled, CloudError, CredentialVault, authorize, read_client
 from resourcemgr.cloud_backup import CloudBackup, Queue, database_snapshot, import_download, inventory, read_database
 from resourcemgr.google_drive import CHUNK, Drive, hashes, verify_remote
 from resourcemgr.save_backup import SaveConflict
@@ -35,6 +38,8 @@ class FakeDrive:
 
     def __init__(self):
         self.items = {}
+        self.content = {}
+        self.session = nullcontext()
         self.next = 0
         self.interrupt = True
 
@@ -64,6 +69,7 @@ class FakeDrive:
         content = path.read_bytes()
         row = dict(metadata, id=file_id, size=str(len(content)), sha256Checksum=hashlib.sha256(content).hexdigest())
         self.items[file_id] = row
+        self.content[file_id] = content
         return row
 
     def download(self, file_id, path, props):
@@ -212,6 +218,74 @@ class CloudTests(unittest.TestCase):
         thread.join(timeout=4)
         self.assertEqual(replies, [400, 200])
         self.assertEqual(received, ['good'])
+
+    def test_oauth_does_not_open_browser_until_loopback_probe_succeeds(self):
+        vault = MemoryVault(client={'installed': {}})
+        with (patch('google_auth_oauthlib.flow.InstalledAppFlow.from_client_config'),
+              patch('resourcemgr.cloud_auth.create_connection', side_effect=OSError)):
+            with self.assertRaisesRegex(CloudError, '未打开授权页面'):
+                authorize(vault, self.fail, timeout=0)
+        self.assertNotIn('authorization', vault)
+
+    def test_oauth_distinguishes_browser_failure_timeout_and_cancel(self):
+        vault = MemoryVault(client={'installed': {}})
+        with patch('google_auth_oauthlib.flow.InstalledAppFlow.from_client_config') as factory:
+            factory.return_value.authorization_url.return_value = ('https://example.test/auth', 'state')
+            with self.assertRaisesRegex(CloudError, '无法打开默认浏览器'):
+                authorize(vault, lambda _: False, timeout=0)
+            with self.assertRaisesRegex(CloudError, '授权超时'):
+                authorize(vault, lambda _: True, timeout=0)
+            with self.assertRaises(CloudCancelled):
+                authorize(vault, self.fail, cancelled=lambda: True, timeout=0)
+            factory.return_value.fetch_token.assert_not_called()
+        self.assertNotIn('authorization', vault)
+
+    def test_synthetic_acceptance_checks_download_against_local_zip(self):
+        messages = []
+        drive = FakeDrive()
+        drive.interrupt = False
+        with patch('resourcemgr.cloud_acceptance.open_drive', return_value=drive) as connect:
+            result = verify(self.work, MemoryVault(), progress=messages.append)
+        self.assertTrue(connect.call_args.kwargs['namespace'].startswith('stage010-fixture-'))
+        self.assertTrue(result['chunked_upload'])
+        self.assertTrue(result['existing_save_protected'])
+        self.assertEqual((result['uploads'], result['restored_files']), (3, 2))
+        self.assertTrue(any('SHA-256' in message for message in messages))
+        self.assertFalse(list(self.work.glob('gd-*')))
+
+    def test_qt_reports_browser_launch_failure_and_reenables_connection(self):
+        from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+        from resourcemgr.cloud_dialogs import CloudUi
+
+        app = QApplication.instance() or QApplication([])
+        window = QWidget()
+        window.data_directory = self.manager.data
+        window.ready = True
+        window.save_ui = SimpleNamespace(relocating=False, restarting=False)
+        messages = []
+        window.record_feedback = messages.append
+        cloud = CloudUi(window)
+        self.addCleanup(cloud.close)
+        cloud.settings(QVBoxLayout(window))
+        cloud.vault = MemoryVault(client={'installed': {}})
+        cloud.start()
+        with (patch('google_auth_oauthlib.flow.InstalledAppFlow.from_client_config') as flow,
+              patch('resourcemgr.cloud_dialogs.QDesktopServices.openUrl', return_value=False) as open_url):
+            flow.return_value.authorization_url.return_value = ('https://example.test/auth', 'state')
+            cloud.connect_button.click()
+            self.assertFalse(cloud.connect_button.isEnabled())
+            self.assertEqual(cloud.pause_button.text(), '取消授权')
+            deadline = monotonic() + 4
+            while cloud.future and monotonic() < deadline:
+                app.processEvents()
+                sleep(0.01)
+            open_url.assert_called_once()
+            flow.return_value.fetch_token.assert_not_called()
+        self.assertIsNone(cloud.future)
+        self.assertEqual(messages[-1], '无法打开默认浏览器。')
+        self.assertEqual(cloud.connect_button.text(), '重新连接 Google Drive')
+        self.assertTrue(cloud.connect_button.isEnabled())
+        self.assertFalse(cloud.verify_button.isEnabled())
 
     def test_same_filename_different_bytes_are_independent_in_drive(self):
         for directory, contents in (('a', b'-- demo a'), ('b', b'-- demo b')):

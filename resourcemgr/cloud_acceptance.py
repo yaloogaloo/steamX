@@ -8,7 +8,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 from .cloud_auth import CloudError, CredentialVault
 from .cloud_backup import CloudBackup, import_download, inventory, open_drive
-from .google_drive import CHUNK, hashes
+from .google_drive import CHUNK, check_cancel, hashes
 from .save_backup import SaveConflict
 from .save_paths import SavePath, safe_directory
 from .service import Manager
@@ -31,54 +31,69 @@ def verify_drive_fixture(directory):
     return 0
 
 
-def verify(work, vault):
+def verify(work, vault, *, cancelled=lambda: False, progress=lambda _: None):
     namespace = 'stage010-fixture-' + uuid4().hex[:10]
-    drive = open_drive(vault, namespace=namespace)
-    with drive.session, TemporaryDirectory(prefix='drive-fixture-', dir=work) as temporary:
+    check_cancel(cancelled)
+    drive = open_drive(vault, namespace=namespace, cancelled=cancelled)
+    with drive.session, TemporaryDirectory(prefix='gd-', dir=work) as temporary:
         directory = Path(temporary)
+        progress('正在生成合成资源 ZIP 和两份合成存档 ZIP…')
         original = directory / 'Example-Resource.zip'
         with ZipFile(original, 'w', ZIP_STORED) as zipped:
             zipped.writestr('example.lua', b'-- replaceable fixture')
             zipped.writestr('payload.bin', b'x' * (CHUNK + 531))
-        manager = Manager(directory / 'source')
+        manager = Manager(directory / 'src')
         expected = {}
         try:
             game = manager.import_resource(original, game_name='Drive test fixture').game_id
-            manager.saves.set_root(str(directory / 'source-backups'))
+            manager.saves.set_root(str(directory / 'b'))
             for index in range(2):
-                root = directory / f'saves-{index}'
+                root = directory / f's{index}'
                 root.mkdir()
                 slot = root / 'slot.fixture'
                 slot.write_bytes(bytes([index]) * 500)
                 expected[slot] = (slot.read_bytes(), slot.stat().st_mtime_ns)
                 manager.saves.add_path(game, SavePath(str(root), 'directory'))
-            result = manager.saves.backup(game, lambda _: STOPPED)
+            result = manager.saves.backup(game, lambda _: STOPPED, cancel=cancelled)
             if result.status != 'done':
                 raise CloudError('合成存档备份失败。')
             assets = list(inventory(manager.data, ('save', 'resource')))
         finally:
             manager.close()
-        service = CloudBackup(directory / 'source', vault, drive, 'synthetic-only')
-        uploaded = {asset.kind + asset.id: service.publish(asset)['id'] for asset in assets}
+        service = CloudBackup(directory / 'src', vault, drive, 'synthetic-only')
+        uploaded = {}
+        for index, asset in enumerate(assets, 1):
+            check_cancel(cancelled)
+            progress(f'正在上传并核验合成 ZIP {index}/{len(assets)}…')
+            uploaded[service.publish(asset)['id']] = asset
+        if len(uploaded) != len(assets):
+            raise CloudError('测试 ZIP 与云端文件不是一一对应。')
+        progress('正在检查重复上传去重…')
         for asset in assets:
-            if service.publish(asset)['id'] != uploaded[asset.kind + asset.id]:
+            check_cancel(cancelled)
+            if uploaded.get(service.publish(asset)['id']) != asset:
                 raise CloudError('重复上传产生了第二份云端资产。')
-        reader = Manager(directory / 'reinstalled')
+        reader = Manager(directory / 'dst')
         try:
-            reader.saves.set_root(str(directory / 'recovered-backups'))
+            reader.saves.set_root(str(directory / 'r'))
             recovered = CloudBackup(reader.data, vault, drive, 'fresh-database')
             rows = recovered.list_assets()
-            if len(rows) != 3:
+            if len(rows) != len(assets) or {row['id'] for row in rows} != uploaded.keys():
                 raise CloudError('空库重新发现云端资产数量异常。')
             sizes = []
-            for row in rows:
+            for index, row in enumerate(rows, 1):
+                check_cancel(cancelled)
+                progress(f'正在下载合成 ZIP {index}/{len(rows)} 并比对原始 SHA-256…')
                 with TemporaryDirectory(dir=directory) as downloaded:
                     local, props = recovered.fetch(row['id'], downloaded)
-                    size, sha, _ = hashes(local)
-                    if (size, sha) != (int(props['size']), props['sha256']):
+                    size, sha, _ = hashes(local, cancelled)
+                    asset = uploaded[row['id']]
+                    if (size, sha) != (asset.size, asset.sha):
                         raise CloudError('下载 ZIP 与原始摘要不同。')
                     sizes.append(size)
                     import_download(reader, local, props)
+            check_cancel(cancelled)
+            progress('正在用合成存档验证恢复与防覆盖…')
             game_id = reader.db.execute('SELECT game_id FROM save_backup LIMIT 1').fetchone()[0]
             keys = [row['id'] for row in reader.saves.backups(game_id)]
             try:

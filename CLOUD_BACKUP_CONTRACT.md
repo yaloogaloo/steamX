@@ -2,7 +2,7 @@
 
 ## 授权和资产
 
-用户导入桌面客户端 JSON，通过默认浏览器授权 Google Drive API v3 的 `drive.file` 权限。回调只监听本地回环，使用 PKCE 和 state 校验。Windows DPAPI 保护软件数据目录 `cloud-private/credentials.dpapi` 内的凭证和续传 URL。新设备须使用同一 OAuth 应用及 Google 账号重新授权。
+用户在 steamX 导入桌面客户端 JSON，通过 Windows 默认浏览器授权 Google Drive API v3 的 `drive.file` 权限。steamX 进程在工作线程绑定 `127.0.0.1` 的临时端口，并成功探测 TCP 监听后才打开浏览器。回调使用 PKCE 和 state 校验，含有错误 state 的请求不进入令牌交换。等待最多三分钟，支持取消和重新连接，退出 steamX 时一并关闭监听。Windows DPAPI 保护软件数据目录 `cloud-private/credentials.dpapi` 内的凭证和续传 URL。新设备须使用同一 OAuth 应用及 Google 账号重新授权。
 
 本地入库、部署和存档备份可以离线使用。首次连接时自动上传关闭。启用后，独立队列定期发现已提交的本地资产。「立即备份」补传已启用的类别。队列只消费原始资源 ZIP、核验了清单和逐文件摘要的存档 ZIP，以及用户启用的核心 ZIP 或明确生成的 SQLite 一致性快照。
 
@@ -20,4 +20,4 @@
 
 ## 验收
 
-真实 OAuth 回调、上传、下载和最终 EXE 完整性单独验收。云端测试只使用独立目录和合成 ZIP。公开报告只记录结果和匿名化统计。外部测试应用的测试用户资格及刷新凭证期限由 Google 项目所有者管理。
+真实 OAuth 回调、上传、下载和最终 EXE 完整性单独验收。连接成功后，设置页「验证 Google Drive…」会使用新建的本地和云端隔离目录，上传一份跨分块资源 ZIP 和两份合成存档 ZIP，重新发现、下载，再与上传前的大小和 SHA-256 逐份比对。它还会验证合成存档的防覆盖和恢复。测试文件留在独立的云端文件夹。公开报告只记录结果和匿名化统计。外部测试应用的测试用户资格及刷新凭证期限由 Google 项目所有者管理。

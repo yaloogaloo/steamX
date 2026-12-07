@@ -5,7 +5,8 @@
 ## 实现
 
 - 设置页新增云端备份，提供 OAuth 客户端导入、连接、解除关联、分类启用、状态和云端资产选择。自动上传首次连接时关闭。核心 ZIP 和数据库快照为可选类别。
-- 桌面 OAuth 使用 Google Auth SDK、PKCE、state 与本机 IPv4 回环。Drive v3 使用 Google Auth 的授权 HTTP 会话，分块续传使用协议层以保存和查询服务端会话偏移。凭证和续传 URL 经当前 Windows 用户 DPAPI 加密。401 或刷新失效要求重新授权。
+- 桌面 OAuth 由 steamX 进程管理，使用 Google Auth SDK、PKCE、state 与本机 IPv4 回环。应用先探测 TCP 监听，再打开 Windows 默认浏览器。设置页显示监听就绪、等待授权、授权回调、连接结果和重试。Drive v3 使用 Google Auth 的授权 HTTP 会话。凭证和续传 URL 经当前 Windows 用户 DPAPI 加密。401 或刷新失效要求重新授权。
+- 「验证 Google Drive…」使用独立云端目录及临时本地库，生成一份跨分块资源 ZIP 和两份存档 ZIP。下载后与上传前的大小和 SHA-256 逐份核对，同时验证去重、空库发现和防覆盖。正式备份与真实存档不参与验收。
 - `steamX/{Resources,Saves,Core,Database}` 按使用情况创建。资源和存档以 AppID 或本地游戏 ID 标识目录。队列按 Google 应用和账号隔离。资产使用类型及 SHA-256 去重。预留 Drive ID，支持暂停、有限重试和重启续传。
 - 上传校验本地文件和云端实际大小、目录、摘要及元数据。下载进入隔离暂存区，先校验 SHA-256，再进入资源原始 ZIP 仓或本地存档历史。存档恢复使用既有事务，目标已有存档即整批停止。
 - SQLite 快照使用 Backup API。云端队列及 DPAPI 凭证独立存储。保留所有历史 ZIP，解除关联及本地删除没有云端删除副作用。核心 ZIP 和数据库快照可以核验下载后另存。
@@ -14,22 +15,26 @@
 
 | 验收 | 结论 | 证据 |
 |---|---|---|
-| v0.6.1 存档与本地业务回归 | PASS | 全套 Windows 自动化 115 项，114 项通过。1 项既有符号链接用例因当前权限跳过 |
+| v0.6.1 存档与本地业务回归 | PASS | 全套 Windows 自动化 119 项，118 项通过。1 项既有符号链接用例因当前权限跳过 |
 | 凭证文件与 DPAPI | PASS | 实际桌面客户端 JSON 通过类型和端点校验。隔离 DPAPI 写入成功。用合成凭证验证加密、读取和解除关联 |
-| 本机 OAuth 回调 | PASS（模拟 Google） | 真正监听本地回环。错误 state 返回 400，正确 state 收到 200，模拟交换只收到正确授权码 |
+| 本机 OAuth 回调 | PASS（模拟 Google） | 真正监听本地回环。监听失败时不打开浏览器，错误 state 返回 400，正确 state 收到 200。覆盖浏览器启动失败、取消、超时和重连按钮 |
 | 增量、大小和摘要、续传 | PASS（接口替身） | 同名不同摘要分别保管。续传使用服务端确认偏移及原预留 ID。摘要或目录不符时拒绝成功 |
 | 空库和存档恢复 | PASS（本地与接口替身） | 空库可登记同一批次两份卷。既有存档内容不变，移除合成冲突后两份卷均可恢复 |
 | Windows x64 EXE | PASS（本地） | 隔离库启动，迁移后按启动配置使用新库，最终 EXE 的合成多卷恢复、防覆盖及无授权提示验证通过 |
-| Google OAuth 真实授权 | USER ACTION REQUIRED | 已发起默认浏览器授权和一次性授权链接。开发会话未取得 Google 回环授权凭证 |
-| 真实 Drive 及最终 EXE 云链路 | BLOCKED | Drive API 端点可达，未授权请求收到 401。取得真实 OAuth 回调后才能完成合成 ZIP 上传、摘要、下载 |
+| Google OAuth 真实授权 | USER ACCEPTANCE PENDING | 使用独立候选 EXE 在 Windows 默认 Edge 或 Chrome 首次授权 |
+| 真实 Drive 及最终 EXE 云链路 | USER ACCEPTANCE PENDING | 从候选 EXE 的设置页执行合成 ZIP 上传、下载和摘要比对。自动化用 Drive 接口替身验证完整流程 |
 | 实际界面体验 | USER ACCEPTANCE PENDING | 使用 Qt 自动化及隔离 EXE 启动。外观和浏览器人工操作待验收 |
+
+## 首次连接与验收
+
+开发执行器断开后，先前的临时授权回调不可访问。新版授权从应用设置发起，回环监听与 steamX 生命周期一致。保持软件运行，在 Windows 默认 Edge 或 Chrome 完成授权。返回软件确认「Google Drive 已连接」，再点击「验证 Google Drive…」。界面会显示合成 ZIP 数量、SHA-256 对照和合成存档恢复结果。
 
 ## 发布与限制
 
 EXE `dist/v0.7.0/steamX.exe` SHA-256：
 
 ```text
-c12dbf3789f355093945605ec1042c9b308f79c50eb6ac2b6ff77c9dec739bdf
+714ebab40dc4f833ddae32702a8c5815da0da3b3a23d5b0cc5ae9438d4a72727
 ```
 
 仍需使用相同 OAuth 应用及账号完成真实连接，运行合成资源 ZIP 和两份合成存档 ZIP 的 EXE 隔离验收，然后验证重启后的授权恢复、真实分块续传以及下载结果。数据库快照需显式生成，完整数据库灾难恢复尚未开放。旧版缺少原路径映射的备份在新设备上须指定恢复目标。真实凭证、生产资产及私人证据从仓库和分发物排除。

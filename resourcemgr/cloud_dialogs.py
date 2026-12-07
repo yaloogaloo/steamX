@@ -1,6 +1,6 @@
 """Settings and per-asset actions backed by one independent cloud worker."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -30,7 +30,8 @@ def control(text, action):
 
 
 class CloudUi(QObject):
-    browser = Signal(str)
+    authorization_browser = Signal(str, object)
+    progress = Signal(str)
 
     def __init__(self, window):
         super().__init__(window)
@@ -41,11 +42,13 @@ class CloudUi(QObject):
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='steamx-drive')
         self.future = None
         self.abort = Event()
+        self.authorizing = False
         self.resume_paused = False
         self.connected = None
         self.prefs = None
         self.root_id = ''
-        self.browser.connect(self.open_browser)
+        self.authorization_browser.connect(self.launch_authorization_browser, Qt.ConnectionType.QueuedConnection)
+        self.progress.connect(self.show_progress, Qt.ConnectionType.QueuedConnection)
         self.poller = QTimer(self, interval=250)
         self.poller.timeout.connect(self.poll)
         self.automatic = QTimer(self, interval=20_000)
@@ -90,6 +93,12 @@ class CloudUi(QObject):
             actions.addWidget(button)
         actions.addStretch(1)
         content.addLayout(actions)
+        verification = QHBoxLayout()
+        self.verify_button = control('验证 Google Drive…', self.verify_connection)
+        verification.addWidget(self.verify_button)
+        self.verification = plain_label('上传和下载独立的合成 ZIP，逐份核对 SHA-256。', 'muted')
+        verification.addWidget(self.verification, 1)
+        content.addLayout(verification)
         layout.addWidget(panel)
         self.update_buttons()
 
@@ -140,6 +149,7 @@ class CloudUi(QObject):
                 self.feedback.setText(f"正在上传 · 已确认 {task['progress']:,} 字节")
             return
         self.future = None
+        authorizing, self.authorizing = self.authorizing, False
         self.poller.stop()
         try:
             result = future.result()
@@ -153,6 +163,10 @@ class CloudUi(QObject):
                 self.connected = None
                 self.root_id = ''
                 self.identity.setText('Google Drive · 需要重新授权')
+            elif authorizing:
+                self.identity.setText('Google Drive · 未连接')
+            if authorizing or isinstance(exc, CloudAuthRequired):
+                self.connect_button.setText('重新连接 Google Drive')
             reason = str(exc) if isinstance(exc, CloudError) else '云端任务失败，请检查连接或本地文件权限。'
             self.feedback.setText(reason)
             self.window.record_feedback(reason)
@@ -160,8 +174,28 @@ class CloudUi(QObject):
 
     def open_browser(self, url):
         if not QDesktopServices.openUrl(QUrl(url)):
-            self.abort.set()
             self.feedback.setText('无法打开默认浏览器。')
+
+    def launch_authorization_browser(self, url, result):
+        if result.set_running_or_notify_cancel():
+            if self.abort.is_set():
+                result.set_result(False)
+                return
+            self.feedback.setText('本机监听已就绪，请在 Windows 默认浏览器完成授权。')
+            result.set_result(QDesktopServices.openUrl(QUrl(url)))
+
+    def request_authorization_browser(self, url):
+        result = Future()
+        self.authorization_browser.emit(url, result)
+        try:
+            return result.result(timeout=5)
+        except TimeoutError:
+            result.cancel()
+            return False
+
+    def show_progress(self, text):
+        if self.future and not self.abort.is_set():
+            self.feedback.setText(text)
 
     def open_folder(self, file_id, *, file=False):
         if file_id:
@@ -177,6 +211,7 @@ class CloudUi(QObject):
             self.connected = None
             self.root_id = ''
             self.prefs = prefs
+            self.connect_button.setText('连接 Google Drive')
             self.identity.setText('已保存 OAuth 客户端 · 请连接 Google Drive')
             self.feedback.clear()
             self.apply_prefs()
@@ -191,13 +226,17 @@ class CloudUi(QObject):
 
     def connect_account(self):
         def connect():
-            authorize(self.vault, self.browser.emit, self.abort.is_set)
+            authorize(self.vault, self.request_authorization_browser, self.abort.is_set,
+                      callback_received=lambda: self.progress.emit('已收到授权响应，正在换取和安全保存凭证…'))
+            self.progress.emit('授权凭证已安全保存，正在确认 Google Drive 连接…')
             return self.resume_connection()
 
-        if self.run('等待浏览器完成授权…', connect, self.connected_to):
+        if self.run('正在启动 steamX 本机授权监听…', connect, self.connected_to):
+            self.authorizing = True
             self.connected = None
             self.root_id = ''
-            self.identity.setText('Google Drive · 等待授权')
+            self.identity.setText('Google Drive · 正在授权')
+            self.update_buttons()
 
     def resume_connection(self):
         drive = open_drive(self.vault, cancelled=self.abort.is_set)
@@ -229,6 +268,7 @@ class CloudUi(QObject):
         name = owner.get('emailAddress') or owner.get('displayName') or ''
         self.identity.setText(f'Google Drive · 已连接 {name}\n我的云端硬盘 / steamX · 已使用 {usage:,} B{capacity}')
         self.feedback.setText('Google Drive 已连接')
+        self.connect_button.setText('重新连接 Google Drive')
         self.prefs = self.queue.prefs()
         self.apply_prefs()
         self.resume()
@@ -248,12 +288,16 @@ class CloudUi(QObject):
             self.root_id = ''
             self.prefs = self.queue.prefs()
             self.identity.setText('Google Drive · 未连接')
+            self.connect_button.setText('连接 Google Drive')
             self.apply_prefs()
 
         self.run('正在解除关联…', disconnect, finished)
 
     def pause(self):
         self.abort.set()
+        if self.authorizing:
+            self.feedback.setText('正在取消授权…')
+            return
         self.resume_paused = True
         self.feedback.setText('正在暂停云端任务…')
 
@@ -274,6 +318,21 @@ class CloudUi(QObject):
             return
         self.resume_paused = False
         self.run('正在准备增量备份…', lambda: self.sync(self.enabled()))
+
+    def verify_connection(self):
+        if not confirm(self.window, '验证 Google Drive',
+                       '将新建独立的 Drive 测试文件夹，上传三份合成 ZIP，下载并核对 SHA-256。'
+                       '测试文件将留在该文件夹内，正式备份和真实存档不会用于测试。', '开始合成 ZIP 验收'):
+            return
+        from .cloud_acceptance import verify
+
+        def check():
+            with TemporaryDirectory(prefix='sx-verify-') as temporary:
+                result = verify(Path(temporary), self.vault, cancelled=self.abort.is_set, progress=self.progress.emit)
+            return (f"Google Drive 验收通过 · {result['uploads']} 份合成 ZIP 上传及下载 SHA-256 一致"
+                    f" · 恢复 {result['restored_files']} 个合成存档")
+
+        self.run('正在准备独立的 Google Drive 验收…', check, self.verification.setText)
 
     def cloud(self):
         return CloudBackup(self.data, self.vault, open_drive(self.vault, cancelled=self.abort.is_set), self.connected)
@@ -329,10 +388,12 @@ class CloudUi(QObject):
         connected = bool(self.connected)
         for widget in (self.choose, self.connect_button):
             widget.setEnabled(not busy)
-        for widget in (self.disconnect_button, self.drive_button, self.backup_button, self.assets_button):
+        for widget in (self.disconnect_button, self.drive_button, self.backup_button, self.assets_button,
+                       self.verify_button):
             widget.setEnabled(connected and not busy)
         self.status_button.setEnabled(connected)
         self.pause_button.setEnabled(busy)
+        self.pause_button.setText('取消授权' if self.authorizing else '暂停任务')
         for widget in self.checkboxes.values():
             widget.setEnabled(connected and not busy)
         if connected:

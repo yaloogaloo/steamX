@@ -76,4 +76,5 @@
 
 - 遵循 [CLOUD_BACKUP_CONTRACT.md](CLOUD_BACKUP_CONTRACT.md)。云端队列独立于本地部署。自动上传首次连接时关闭。
 - 使用桌面 OAuth、回环及 `drive.file`。客户端 JSON、Token、会话 URL 和真实云端证据不得进入 Git 或公开发布物。
+- OAuth 监听由 steamX 进程管理。确认本机回环监听可用后再打开 Windows 系统默认浏览器。真实授权不使用开发执行器或内置浏览器作为回调宿主。
 - 真实接口只使用隔离库和合成 ZIP。独立记录 OAuth、分块上传、摘要、空库发现、下载入库和防覆盖结果，区分模拟测试与最终 EXE 验收。

@@ -9,6 +9,7 @@ import time
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socket import create_connection
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -113,7 +114,7 @@ def read_client(path):
                           'auth_uri': AUTH, 'token_uri': TOKEN}}
 
 
-def authorize(vault, open_browser, cancelled=lambda: False, timeout=180):
+def authorize(vault, open_browser, cancelled=lambda: False, timeout=180, *, callback_received=lambda: None):
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     client = vault.load().get('client')
@@ -133,17 +134,22 @@ def authorize(vault, open_browser, cancelled=lambda: False, timeout=180):
         def do_GET(self):
             parsed = urlsplit(self.path)
             values = parse_qs(parsed.query)
-            state_value = values.get('state', [''])[0]
+            states = values.get('state', [])
             if (parsed.path != '/' or self.headers.get('Host') != host
-                    or not state_value.isascii() or not hmac.compare_digest(state_value, state)):
+                    or len(states) != 1 or not states[0].isascii() or not hmac.compare_digest(states[0], state)):
                 self.send_error(400)
                 return
-            result['code'] = values.get('code', [None])[0]
+            codes = values.get('code', [])
+            if len(codes) == 1 and 'error' not in values:
+                result['code'] = codes[0]
             result['received'] = True
-            data = '授权响应已收到。请返回 steamX 查看连接结果。'.encode('utf-8')
+            message = ('授权响应已收到。请返回 steamX 查看连接结果。' if result.get('code')
+                       else 'Google 未授予访问权限。请返回 steamX 重新连接。')
+            data = message.encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -152,12 +158,27 @@ def authorize(vault, open_browser, cancelled=lambda: False, timeout=180):
         def handle_error(self, *args):
             pass
 
-    with Loopback(('127.0.0.1', 0), Callback) as server:
+    try:
+        server = Loopback(('127.0.0.1', 0), Callback)
+    except OSError:
+        raise CloudError('无法启动 steamX 本机授权监听。请检查安全软件或本机回环设置后重试。') from None
+    with server:
+        # Probe the TCP listener before launching the browser, without issuing an HTTP callback.
+        try:
+            with create_connection(server.server_address, timeout=1):
+                pass
+        except OSError:
+            raise CloudError('steamX 本机授权监听不可访问，未打开授权页面。') from None
+        if cancelled():
+            raise CloudCancelled('已取消 Google Drive 授权。')
         server.timeout = 0.25
         host = f'127.0.0.1:{server.server_port}'
         flow.redirect_uri = f'http://{host}/'
         url, state = flow.authorization_url(access_type='offline', prompt='consent')
-        if open_browser(url) is False:
+        launched = open_browser(url)
+        if cancelled():
+            raise CloudCancelled('已取消 Google Drive 授权。')
+        if launched is False:
             raise CloudError('无法打开默认浏览器。')
         deadline = time.monotonic() + timeout
         while not result.get('received') and time.monotonic() < deadline and not cancelled():
@@ -168,14 +189,21 @@ def authorize(vault, open_browser, cancelled=lambda: False, timeout=180):
         raise CloudError('Google Drive 授权超时，请重新连接。')
     if not result.get('code'):
         raise CloudError('Google Drive 授权被取消或拒绝。')
+    callback_received()
     try:
         flow.fetch_token(code=result['code'], timeout=15)
         credentials = flow.credentials
         if not credentials.refresh_token or (credentials.granted_scopes and SCOPE not in credentials.granted_scopes):
             raise ValueError
-        vault.update('authorization', json.loads(credentials.to_json()))
+        protected_info = json.loads(credentials.to_json())
     except Exception:
         raise CloudError('Google 未返回可续期的 Drive 授权，请检查 OAuth 客户端和测试用户设置。') from None
+    if cancelled():
+        raise CloudCancelled('已取消 Google Drive 授权。')
+    try:
+        vault.update('authorization', protected_info)
+    except (CloudError, OSError):
+        raise CloudError('已收到授权，但无法安全保存凭证。请检查 steamX 数据目录权限后重新连接。') from None
 
 
 def credentials_for(vault):
